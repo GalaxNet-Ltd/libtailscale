@@ -4,8 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -61,6 +67,84 @@ func TestConn(t *testing.T) {
 
 	if remLns > 0 {
 		t.Errorf("want no remaining tsnet_listener objects, got %d", remLns)
+	}
+}
+
+func TestForceRebind(t *testing.T) {
+	control := httptest.NewServer(http.NotFoundHandler())
+	defer control.Close()
+
+	sd := TsnetNewServer()
+	node := getServer(sd).s
+	node.Dir = t.TempDir()
+	node.ControlURL = control.URL
+	node.Hostname = "foreground-rebind-test"
+	node.DisableLogTail = true
+	var logged atomic.Int32
+	var pauseNext atomic.Bool
+	entered := make(chan struct{})
+	resume := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	node.Logf = func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), "Rebind; defIf=") {
+			logged.Add(1)
+			if pauseNext.CompareAndSwap(true, false) {
+				close(entered)
+				<-resume
+			}
+		}
+	}
+	t.Cleanup(func() {
+		if getServer(sd) != nil {
+			TsnetClose(sd)
+		}
+	})
+
+	if got := TsnetForceRebind(sd); int(got) != int(syscall.ENOTCONN) {
+		t.Fatalf("unstarted node: got %d, want ENOTCONN", got)
+	}
+	if rc := TsnetStart(sd); rc != 0 {
+		t.Fatalf("start: %s", getServer(sd).lastErr)
+	}
+	before := logged.Load()
+	if rc := TsnetForceRebind(sd); rc != 0 || logged.Load() <= before {
+		t.Fatalf("native rebind returned %d, new rebind log count %d", rc, logged.Load()-before)
+	}
+
+	// Hold a real socket rebind inside the engine while close takes its handle out of circulation.
+	pauseNext.Store(true)
+	result := make(chan int, 1)
+	go func() { result <- int(TsnetForceRebind(sd)) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("registered rebind did not reach the engine")
+	}
+
+	closed := make(chan int, 1)
+	go func() { closed <- int(TsnetClose(sd)) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for getServer(sd) != nil {
+		if time.Now().After(deadline) {
+			t.Fatal("close did not retire the handle")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case rc := <-closed:
+		t.Fatalf("close returned %d before the registered rebind finished", rc)
+	default:
+	}
+	unblock()
+	if rc := <-result; rc != 0 {
+		t.Fatalf("registered rebind returned %d", rc)
+	}
+	if rc := <-closed; rc != 0 {
+		t.Fatalf("close returned %d", rc)
+	}
+	if rc := TsnetForceRebind(sd); int(rc) != int(syscall.EBADF) {
+		t.Fatalf("closed node: got %d, want EBADF", rc)
 	}
 }
 

@@ -122,6 +122,15 @@ public actor TailscaleNode {
         logger?.log("Closed Tailscale:\(tailscale)")
     }
 
+    /// Rebinds this node's sockets and requests endpoint discovery. The caller
+    /// can now probe its retained connection while discovery runs asynchronously.
+    public func forceRebind() throws {
+        try Task.checkCancellation()
+        guard let tailscale else { throw TailscaleError.badInterfaceHandle }
+        let result = tailscale_force_rebind(tailscale)
+        guard result == 0 else { throw TailscaleError.fromPosixErrCode(result) }
+    }
+
     /// Brings up the Tailscale server
     ///
     /// @See tailscale_up in Tailscale.h
