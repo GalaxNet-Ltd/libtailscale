@@ -99,12 +99,12 @@ func TestLocalAPIRequestStatusBodyAndMutation(t *testing.T) {
 
 func TestLocalAPIWatchSnapshotIdleCancellationAndReplacement(t *testing.T) {
 	sd, _ := localAPITestNode(t)
-	mask := ipn.NotifyInitialState | ipn.NotifyInitialNetMap
+	mask := ipn.NotifyInitialState | ipn.NotifyInitialStatus | ipn.NotifyPeerChanges
 	id, events := localAPITestStart(t, sd, "GET", "/localapi/v0/watch-ipn-bus", nil, &mask, 150*time.Millisecond)
 	localAPITestNext(t, events, localAPIHeaders)
 	initial := localAPITestNext(t, events, localAPIData)
 	var notify ipn.Notify
-	if err := json.Unmarshal(initial.data, &notify); err != nil || notify.State == nil {
+	if err := json.Unmarshal(initial.data, &notify); err != nil || notify.State == nil || notify.InitialStatus == nil {
 		t.Fatalf("initial state missing: %s %v", initial.data, err)
 	}
 	// An accepted watch has no lifetime deadline, even beyond its startup limit.
