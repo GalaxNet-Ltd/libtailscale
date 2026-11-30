@@ -59,6 +59,55 @@ final class MessagePipelineTests: XCTestCase, @unchecked Sendable {
         catch { XCTAssertTrue(error is CancellationError) }
     }
 
+    func testPeerDirectoryTracksInitialStatusChangesRemovalsAndReplacementWatch() throws {
+        func notify(_ json: String) throws -> Ipn.Notify {
+            try JSONDecoder().decode(Ipn.Notify.self, from: Data(json.utf8))
+        }
+        let initial = try notify("""
+            {"InitialStatus":{"Version":"1.104.7","BackendState":"Running","AuthURL":"",
+            "CurrentTailnet":{"Name":"test","MagicDNSSuffix":"test.ts.net","MagicDNSEnabled":true},
+            "Self":{"ID":"self","NodeID":1,"PublicKey":"nodekey:self","DNSName":"phone.test.ts.net.","HostName":"phone",
+                    "TailscaleIPs":["100.64.0.1"],"Online":true,"ExitNode":false,"ExitNodeOption":false},
+            "Peer":{"nodekey:old":{"ID":"peer","NodeID":2,"HostName":"raw-host","DNSName":"amdpc.test.ts.net.",
+                    "OS":"linux","TailscaleIPs":["100.64.0.2"],"Online":true,"ExitNode":false,"ExitNodeOption":false}}}}
+            """)
+        var directory = Ipn.PeerDirectory()
+        XCTAssertTrue(directory.apply(initial))
+        var peer = try XCTUnwrap(directory.peers.first)
+        XCTAssertEqual(peer.publicKey, "nodekey:old")
+        XCTAssertEqual(peer.displayName, "amdpc")
+        XCTAssertEqual(peer.os, "linux")
+        XCTAssertEqual(directory.selfNode?.address, "100.64.0.1")
+
+        let delta = try notify("""
+            {"PeersChanged":[{"ID":2,"Key":"nodekey:new","Name":"amdpc.test.ts.net.","Addresses":["100.64.0.2/32"],
+            "Hostinfo":{"OS":"linux"},"Online":false},{"ID":3,"Key":"nodekey:other","Name":"shared.other.net."}],
+            "SelfChange":{"ID":1,"Key":"nodekey:self","Name":"phone.test.ts.net.","Addresses":["100.64.0.9/32"]}}
+            """)
+        XCTAssertTrue(directory.apply(delta))
+        XCTAssertEqual(directory.peers.map(\.nodeID), [2, 3])
+        peer = try XCTUnwrap(directory.peers.first)
+        XCTAssertEqual(peer.publicKey, "nodekey:new")
+        XCTAssertEqual(peer.displayName, "amdpc")
+        XCTAssertFalse(peer.online)
+        XCTAssertEqual(peer.address, "100.64.0.2")
+        XCTAssertEqual(directory.peers.last?.displayName, "shared.other.net")
+        XCTAssertEqual(directory.selfNode?.address, "100.64.0.9")
+        XCTAssertFalse(directory.apply(delta))
+        XCTAssertTrue(directory.apply(try notify(#"{"PeersRemoved":[2]}"#)))
+        XCTAssertEqual(directory.peers.map(\.nodeID), [3])
+        XCTAssertTrue(directory.apply(initial))
+        XCTAssertEqual(directory.peers.map(\.publicKey), ["nodekey:old"])
+
+        let empty = try notify("""
+            {"InitialStatus":{"Version":"1.104.7","BackendState":"Running","AuthURL":"",
+            "CurrentTailnet":{"Name":"test","MagicDNSSuffix":"test.ts.net","MagicDNSEnabled":true}}}
+            """)
+        XCTAssertTrue(directory.apply(empty))
+        XCTAssertTrue(directory.peers.isEmpty)
+        XCTAssertFalse(directory.apply(try notify(#"{"InitialStatus":{"Version":"1.104.7","BackendState":"NeedsLogin","AuthURL":""}}"#)))
+    }
+
     func testNativeRequestsWatchReplacementAndNodeClose() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -79,15 +128,17 @@ final class MessagePipelineTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(loopback, "LocalAPI must not create the browser TCP listener")
 
         let first = MessageReader(startupTimeout: 1)
-        try await first.start(node: handle, mask: [.initialState, .netmap])
+        try await first.start(node: handle, mask: [.initialState, .initialStatus, .peerChanges])
         var firstIterator = first.messages.makeAsyncIterator()
         let initial = try await firstIterator.next()
-        XCTAssertNotNil(try JSONDecoder().decode(Ipn.Notify.self, from: XCTUnwrap(initial).data).State)
+        let snapshot = try JSONDecoder().decode(Ipn.Notify.self, from: XCTUnwrap(initial).data)
+        XCTAssertNotNil(snapshot.State)
+        XCTAssertNotNil(snapshot.InitialStatus)
         // The startup deadline must not expire an already established idle watch.
         try await Task.sleep(nanoseconds: 1_200_000_000)
         first.stop()
         let replacement = MessageReader()
-        try await replacement.start(node: handle, mask: [.initialState, .netmap])
+        try await replacement.start(node: handle, mask: [.initialState, .initialStatus, .peerChanges])
         var replacementIterator = replacement.messages.makeAsyncIterator()
         let fresh = try await replacementIterator.next()
         XCTAssertNotNil(try JSONDecoder().decode(Ipn.Notify.self, from: XCTUnwrap(fresh).data).State)

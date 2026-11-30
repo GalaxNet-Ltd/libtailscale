@@ -109,6 +109,8 @@ final class TailscaleKitTests: XCTestCase {
                                             proto: .tcp,
                                             logger: logger)
             try await outgoing.connect()
+            // The already-open stream must still deliver its payload after the UDP rebind.
+            try await ts2.forceRebind()
 
             print("sending \(want)")
             try await outgoing.send(want)
@@ -117,6 +119,19 @@ final class TailscaleKitTests: XCTestCase {
 
             print("closing  conn")
             await outgoing.close()
+
+            let watcher = MessageReader(startupTimeout: 5)
+            defer { watcher.stop() }
+            try await watcher.start(node: ts1Handle, mask: [.initialState, .initialStatus, .peerChanges])
+            var messages = watcher.messages.makeAsyncIterator()
+            let first = try await messages.next()
+            let snapshot = try JSONDecoder().decode(Ipn.Notify.self, from: XCTUnwrap(first).data)
+            var directory = Ipn.PeerDirectory()
+            XCTAssertTrue(directory.apply(snapshot))
+            let peer = try XCTUnwrap(directory.peers.first { $0.address == ts2_addr.ip4 })
+            XCTAssertFalse(peer.publicKey.isEmpty)
+            XCTAssertEqual(directory.selfNode?.address, ts1_addr.ip4)
+            watcher.stop()
 
             try await ts1.down()
             try await ts2.down()

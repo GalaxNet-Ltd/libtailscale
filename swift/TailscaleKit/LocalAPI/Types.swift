@@ -46,6 +46,10 @@ public struct Ipn: Sendable {
         public var State: State?
         public var Prefs: Prefs?
         public var NetMap: Netmap.NetworkMap?
+        public var InitialStatus: IpnState.Status?
+        public var SelfChange: NodeChange?
+        public var PeersChanged: [NodeChange]?
+        public var PeersRemoved: [Tailcfg.NodeID]?
         public var Engine: EngineStatus?
         public var BrowseToURL: String?
         public var LocalTCPPort: UInt16?
@@ -62,9 +66,9 @@ public struct Ipn: Sendable {
         public static let engineUpdates    = NotifyWatchOpt(rawValue: 1 << 0)
         public static let initialState     = NotifyWatchOpt(rawValue: 1 << 1)
         public static let prefs            = NotifyWatchOpt(rawValue: 1 << 2)
-        public static let netmap           = NotifyWatchOpt(rawValue: 1 << 3)
         public static let noPrivateKeys    = NotifyWatchOpt(rawValue: 1 << 4)
-        public static let rateLimitNetmaps = NotifyWatchOpt(rawValue: 1 << 8)
+        public static let peerChanges      = NotifyWatchOpt(rawValue: 1 << 12)
+        public static let initialStatus    = NotifyWatchOpt(rawValue: 1 << 14)
     }
 
     public struct Prefs: Codable, Sendable {
@@ -229,6 +233,9 @@ public struct IpnLocal: Sendable {
 public struct IpnState: Sendable {
     public struct PeerStatus: Codable, Equatable, Sendable {
         public var ID: Tailcfg.StableNodeID
+        public var NodeID: Tailcfg.NodeID?
+        public var PublicKey: Key.NodePublic?
+        public var OS: String?
         public var HostName: String
         public var DNSName: String
         public var TailscaleIPs: [IP.Addr]?

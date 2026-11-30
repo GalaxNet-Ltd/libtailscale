@@ -33,7 +33,7 @@ class HelloViewModel: @unchecked Sendable    {
     }
 
     @MainActor
-    func handlePeersChange(_ peers: [Tailcfg.Node]?) {
+    func handlePeersChange(_ peers: [Ipn.DiscoveredPeer]?) {
         guard let peers else {
             self.peerCountMessage = "Waiting for peers..."
             return

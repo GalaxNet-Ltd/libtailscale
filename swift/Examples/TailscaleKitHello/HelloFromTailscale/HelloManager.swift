@@ -66,7 +66,7 @@ actor HelloManager: Dialer {
 
             // This sets up a bus watcher to listen for changes in the netmap.  These will be sent to the given consumer, in
             // this case, a HelloModel which will keep track of the changes and publish them.
-            let busEventMask: Ipn.NotifyWatchOpt = [.initialState, .netmap, .rateLimitNetmaps, .noPrivateKeys]
+            let busEventMask: Ipn.NotifyWatchOpt = [.initialState, .initialStatus, .peerChanges]
             let processor = try await localAPIClient.watchIPNBus(mask: busEventMask ,
                                                                  consumer: model)
             setProcessor(processor)
