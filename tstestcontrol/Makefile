@@ -5,7 +5,7 @@
 
 all: libtstestcontrol.a
 
-libtstestcontrol.a:
+libtstestcontrol.a: ../go.mod ../go.sum tstestcontrol.go tstestcontrol.c tstestcontrol.h
 	go build -buildmode=c-archive -o $@
 
 clean:

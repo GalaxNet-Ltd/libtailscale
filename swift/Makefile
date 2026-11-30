@@ -7,7 +7,10 @@ ifeq (, $(shell which $(XCPRETTIFIER)))
         XCPRETTIFIER := cat
 endif
 
-IOS_DEPLOYMENT_TARGET := 15.0
+# Fail the make target when xcodebuild fails upstream of the formatter.
+SHELL := /bin/bash
+
+IOS_DEPLOYMENT_TARGET := 16.0
 
 # The xcodebuild schemes will run the Makefile in the root directory to build
 # the libtailscale.a and libtailscale_ios.a dependencies.
@@ -35,7 +38,7 @@ macos:  ## Builds TailscaleKit for macos to swift/build/Build/Products/Release (
 	@echo "::: Building TailscaleKit.framework for macOS :::"
 	cd .. && make c-archive
 	mkdir -p build
-	xcodebuild build -scheme "TailscaleKit (macOS)" \
+	set -o pipefail; xcodebuild build -scheme "TailscaleKit (macOS)" \
 	 -derivedDataPath build \
 	 -configuration Release \
 	 -destination 'platform=macOS,arch=arm64' \
@@ -45,9 +48,9 @@ macos:  ## Builds TailscaleKit for macos to swift/build/Build/Products/Release (
 ios:  ## Builds TailscaleKit for iOS to swift/build/Build/Products/Release-iphoneos (unsigned)
 	@echo
 	@echo "::: Building TailscaleKit.framework for iOS :::"
-	cd .. && make c-archive-ios
+	cd .. && IPHONEOS_DEPLOYMENT_TARGET=$(IOS_DEPLOYMENT_TARGET) $(MAKE) c-archive-ios
 	mkdir -p build
-	xcodebuild build -scheme "TailscaleKit (iOS)" \
+	set -o pipefail; xcodebuild build -scheme "TailscaleKit (iOS)" \
 	 -derivedDataPath build \
 	 -configuration Release \
 	 -destination 'generic/platform=iOS' \
@@ -58,9 +61,9 @@ ios:  ## Builds TailscaleKit for iOS to swift/build/Build/Products/Release-iphon
 ios-sim:  ## Builds TailscaleKit for iOS to swift/build/Build/Products/Release-iphonesimulator (unsigned)
 	@echo
 	@echo "::: Building TailscaleKit.framework for iOS Simulator :::"
-	cd .. && make c-archive-ios-sim
+	cd .. && IPHONEOS_DEPLOYMENT_TARGET=$(IOS_DEPLOYMENT_TARGET) $(MAKE) c-archive-ios-sim
 	mkdir -p build
-	xcodebuild build -scheme "TailscaleKit (Simulator)" \
+	set -o pipefail; xcodebuild build -scheme "TailscaleKit (Simulator)" \
 	 -derivedDataPath build \
 	 -configuration Release \
 	 -destination 'generic/platform=iOS Simulator' \
