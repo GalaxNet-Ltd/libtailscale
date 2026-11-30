@@ -1,11 +1,13 @@
 // Copyright (c) Tailscale Inc & AUTHORS
 // SPDX-License-Identifier: BSD-3-Clause
 
+import Darwin
 import XCTest
 @testable import TailscaleKit
 
 final class TailscaleKitTests: XCTestCase {
     var controlURL: String = ""
+    private let stateDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
     override func setUp() async throws {
         if controlURL == "" {
@@ -27,6 +29,9 @@ final class TailscaleKitTests: XCTestCase {
 
     override func tearDown() async throws {
         stop_control()
+        if FileManager.default.fileExists(atPath: stateDirectory.path) {
+            try FileManager.default.removeItem(at: stateDirectory)
+        }
     }
 
     func testV4() async throws {
@@ -55,9 +60,6 @@ final class TailscaleKitTests: XCTestCase {
             print("ts1 addresses are \(ts1_addr)")
             print("ts2_adddreses are \(ts2_addr)")
 
-            let msgReceived = expectation(description: "ex")
-            let lisetnerUp = expectation(description: "lisetnerUp")
-
             var listenerAddr: String?
 
             switch netType {
@@ -78,44 +80,35 @@ final class TailscaleKitTests: XCTestCase {
                 return
             }
 
-            // Run a listener in a separate task, wait for the inbound
-            // connection and read the data
-            Task {
-                let listener = try await Listener(tailscale: ts1Handle,
-                                                  proto: .tcp,
-                                                  address: ":8081",
-                                                  logger: logger)
-                lisetnerUp.fulfill()
-                let inbound = try await listener.accept()
-                await listener.close()
-
-                // We can trust the backend here but this is slightly flaky since remoteAddress can be
-                // nil for legitimate reasons.
-                // let inboundIP = await inbound.remoteAddress
-                // XCTAssertEqual(inboundIP, writerAddr)
-
-                let got = try await inbound.receiveMessage(timeout: 2)
-                print("got \(got)")
-                XCTAssert(got == want)
-
-                msgReceived.fulfill()
-            }
-
-            //Make sure somebody is listening
-            await fulfillment(of: [lisetnerUp], timeout: 5.0)
+            var listener: Int32 = -1
+            let listenResult = tailscale_listen(ts1Handle, "tcp", ":8081", &listener)
+            guard listenResult == 0 else { throw TailscaleError.fromPosixErrCode(listenResult, "listen") }
+            defer { Darwin.close(listener) }
 
             let outgoing = try await OutgoingConnection(tailscale: ts2Handle,
                                             to: "\(listenerAddr):8081",
                                             proto: .tcp,
                                             logger: logger)
             try await outgoing.connect()
+            try waitForData(on: listener)
+            var incoming: Int32 = -1
+            let acceptResult = tailscale_accept(listener, &incoming)
+            guard acceptResult == 0 else { throw TailscaleError.fromPosixErrCode(acceptResult, "accept") }
+            let input = FileHandle(fileDescriptor: incoming, closeOnDealloc: true)
+
             // The already-open stream must still deliver its payload after the UDP rebind.
             try await ts2.forceRebind()
 
             print("sending \(want)")
             try await outgoing.send(want)
 
-            await fulfillment(of: [msgReceived], timeout: 5.0)
+            var received = Data()
+            while received.count < want.count {
+                try waitForData(on: incoming)
+                guard let chunk = try input.read(upToCount: want.count - received.count), !chunk.isEmpty else { break }
+                received.append(chunk)
+            }
+            XCTAssertEqual(received, want)
 
             print("closing  conn")
             await outgoing.close()
@@ -140,11 +133,18 @@ final class TailscaleKitTests: XCTestCase {
         }
     }
 
+    private func waitForData(on fd: Int32) throws {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let result = Darwin.poll(&descriptor, 1, 5_000)
+        if result == 0 { throw POSIXError(.ETIMEDOUT) }
+        if result < 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+
     /// The hostCount here is load bearing.  Each mock host must have a unique
     /// path and hostname.
     var hostCount = 0
     func mockConfig() -> Configuration {
-        let temp = getDocumentDirectoryPath().absoluteString + "tailscale\(hostCount)"
+        let temp = stateDirectory.appendingPathComponent("tailscale\(hostCount)").path
         hostCount += 1
         return Configuration(
             hostName: "testHost-\(hostCount)",
@@ -197,11 +197,4 @@ final class TailscaleKitTests: XCTestCase {
             XCTFail(error.localizedDescription)
         }
     }
-}
-
-
-func getDocumentDirectoryPath() -> URL {
-    let arrayPaths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-    let docDirectoryPath = arrayPaths[0]
-    return docDirectoryPath
 }
