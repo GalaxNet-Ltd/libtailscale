@@ -11,6 +11,7 @@ extern int TsnetNewServer();
 extern int TsnetStart(int sd);
 extern int TsnetUp(int sd);
 extern int TsnetClose(int sd);
+extern int TsnetForceRebind(int sd);
 extern int TsnetErrmsg(int sd, char* buf, size_t buflen);
 extern int TsnetDial(int sd, char *net, char *addr, int *connOut);
 extern int TsnetDialWithTimeout(int sd, char* net, char* addr, int timeout_secs, int* connOut);
@@ -45,6 +46,10 @@ int tailscale_up(tailscale sd) {
 
 int tailscale_close(tailscale sd) {
 	return TsnetClose(sd);
+}
+
+int tailscale_force_rebind(tailscale sd) {
+	return TsnetForceRebind(sd);
 }
 
 int tailscale_dial(tailscale sd, const char* network, const char* addr, tailscale_conn* conn_out) {

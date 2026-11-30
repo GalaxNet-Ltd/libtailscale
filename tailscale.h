@@ -75,6 +75,11 @@ extern int tailscale_up(tailscale sd);
 // 	-1    - other error, details printed to the tsnet logger
 extern int tailscale_close(tailscale sd);
 
+// Rebind this started node's UDP sockets and request endpoint discovery.
+// Zero means the local calls returned. Peers may still be unreachable.
+// Returns EBADF for a closed/invalid handle or ENOTCONN for an unavailable engine.
+extern int tailscale_force_rebind(tailscale sd);
+
 // The following set tailscale configuration options.
 //
 // Configure these options before any explicit or implicit call to tailscale_start.

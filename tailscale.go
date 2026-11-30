@@ -41,16 +41,29 @@ var servers struct {
 }
 
 type server struct {
-	s       *tsnet.Server
-	lastErr string
-	started atomic.Bool
-	logFile *os.File
+	s         *tsnet.Server
+	lastErr   string
+	started   atomic.Bool
+	logFile   *os.File
+	engineOps sync.WaitGroup
 }
 
 func getServer(sd C.int) *server {
 	servers.mu.Lock()
 	defer servers.mu.Unlock()
 	return servers.m[sd]
+}
+
+// acquireEngine keeps a short startup or socket operation ahead of engine teardown.
+// Network I/O runs outside the handle map lock, and long-lived dials remain cancellable by close.
+func acquireEngine(sd C.int) *server {
+	servers.mu.Lock()
+	defer servers.mu.Unlock()
+	s := servers.m[sd]
+	if s != nil {
+		s.engineOps.Add(1)
+	}
+	return s
 }
 
 // listeners tracks all the tsnet_listener objects allocated via tsnet_listen.
@@ -109,15 +122,24 @@ func TsnetNewServer() C.int {
 
 //export TsnetStart
 func TsnetStart(sd C.int) C.int {
-	s := getServer(sd)
+	s := acquireEngine(sd)
 	if s == nil {
 		return C.EBADF
 	}
-	err := s.s.Start()
-	if err == nil {
-		s.started.Store(true)
+	defer s.engineOps.Done()
+	return s.recErr(s.ensureStarted())
+}
+
+// Call with an engine operation registered until initialization has returned.
+func (s *server) ensureStarted() error {
+	if s.started.Load() {
+		return nil
 	}
-	return s.recErr(err)
+	if err := s.s.Start(); err != nil {
+		return err
+	}
+	s.started.Store(true)
+	return nil
 }
 
 //export TsnetUp
@@ -147,6 +169,8 @@ func TsnetClose(sd C.int) C.int {
 	}
 	defer s.closeLogFile()
 	cancelNodeLocalAPIOperations(s)
+	// Removal from the handle map prevents new starts and rebinds while the old ones finish.
+	s.engineOps.Wait()
 
 	// TODO: cancel Up
 	// TODO: close related listeners / conns.
@@ -465,7 +489,7 @@ func TsnetDial(sd C.int, network, addr *C.char, connOut *C.int) C.int {
 
 //export TsnetDialWithTimeout
 func TsnetDialWithTimeout(sd C.int, network, addr *C.char, timeoutSecs C.int, connOut *C.int) C.int {
-	s := getServer(sd)
+	s := acquireEngine(sd)
 	if s == nil {
 		return C.EBADF
 	}
@@ -477,7 +501,13 @@ func TsnetDialWithTimeout(sd C.int, network, addr *C.char, timeoutSecs C.int, co
 		defer cancel()
 	}
 
-	s.started.Store(true)
+	// Publish readiness only after tsnet initializes its subsystems. Close can
+	// then cancel a blocked dial without racing startup or a foreground rebind.
+	err := s.ensureStarted()
+	s.engineOps.Done()
+	if err != nil {
+		return s.recErr(err)
+	}
 	netConn, err := s.s.Dial(ctx, C.GoString(network), C.GoString(addr))
 	if err != nil {
 		return s.recErr(err)
@@ -624,6 +654,7 @@ func TsnetLoopback(sd C.int, addrOut *C.char, addrLen C.size_t, proxyOut *C.char
 	if err != nil {
 		return s.recErr(err)
 	}
+	s.started.Store(true)
 	if len(proxyCred) != 32 {
 		return s.recErr(fmt.Errorf("libtailscale: len(proxyCred)=%d, want 32", len(proxyCred)))
 	}
@@ -680,6 +711,7 @@ func TsnetRestartLoopbackIfNeeded(sd C.int, addrOut *C.char, addrLen C.size_t, p
 	if err != nil {
 		return s.recErr(err)
 	}
+	s.started.Store(true)
 	if len(proxyCred) != 32 {
 		return s.recErr(fmt.Errorf("libtailscale: len(proxyCred)=%d, want 32", len(proxyCred)))
 	}
@@ -768,4 +800,28 @@ func TsnetUpdateDefIf(defIf *C.char) {
 	// NOVA_MOD: swifth part notify the lastest if if netmon itself does not work.
 	goDefIf := C.GoString(defIf)
 	netmon.UpdateLastKnownDefaultRouteInterface(goDefIf)
+}
+
+//export TsnetForceRebind
+func TsnetForceRebind(sd C.int) C.int {
+	s := acquireEngine(sd)
+	if s == nil {
+		return C.EBADF
+	}
+	defer s.engineOps.Done()
+	if !s.started.Load() {
+		return C.ENOTCONN
+	}
+
+	sys := s.s.Sys()
+	if sys == nil {
+		return C.ENOTCONN
+	}
+	magic, ok := sys.MagicSock.GetOK()
+	if !ok || magic == nil {
+		return C.ENOTCONN
+	}
+	magic.Rebind()
+	magic.ReSTUN("app-foreground")
+	return 0
 }
