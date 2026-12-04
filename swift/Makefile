@@ -3,11 +3,14 @@
 
 ## Prettifies xcode output for xcode tests using xcpretty, if it is installed
 XCPRETTIFIER := xcpretty
-ifeq (, $(shell which $(XCPRETTIFIER)))
+ifeq (, $(shell command -v $(XCPRETTIFIER)))
         XCPRETTIFIER := cat
 endif
 
-IOS_DEPLOYMENT_TARGET := 15.0
+SHELL := /bin/bash
+.SHELLFLAGS := -o pipefail -c
+
+IOS_DEPLOYMENT_TARGET := 16.0
 
 # The xcodebuild schemes will run the Makefile in the root directory to build
 # the libtailscale.a and libtailscale_ios.a dependencies.

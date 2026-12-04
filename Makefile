@@ -8,6 +8,10 @@ endif
 
 export CGO_ENABLED=1
 
+# Rebuild the Go archives when the bridge or the pinned engine changes.
+bridge_inputs := $(wildcard *.go *.c *.h localproxy/*.go) go.mod go.sum
+bridge_inputs := $(filter-out libtailscale%.h,$(bridge_inputs))
+
 # This should match the minimum target in the xCode project
 # The wrapper lib currently requires features available in
 # MacOS 15.0 (Sequoia)
@@ -20,22 +24,22 @@ ifeq ($(GOOS),darwin)
 	DARWIN_DEPLOYMENT_TARGET := MACOSX_DEPLOYMENT_TARGET=$(MACOS_TARGET)
 endif
 
-libtailscale.so:
+libtailscale.so: $(bridge_inputs)
 	$(DARWIN_DEPLOYMENT_TARGET) CGO_CFLAGS="$(CGO_CFLAGS) $(DARWIN_CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS) $(DARWIN_CGO_LDFLAGS)" go build -v -buildmode=c-shared -o $@
 
-libtailscale.a:
+libtailscale.a: $(bridge_inputs)
 	$(DARWIN_DEPLOYMENT_TARGET) CGO_CFLAGS="$(CGO_CFLAGS) $(DARWIN_CGO_CFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS) $(DARWIN_CGO_LDFLAGS)" go build -buildmode=c-archive -o $@
 
-libtailscale_ios.a:
+libtailscale_ios.a: $(bridge_inputs) swift/script/clangwrap-ios.sh
 	# TODO(raggi): setup a PREFIX in the libtailscale.a build, then delete these targets, the caller should be setting PREFIX and CC
 	# that way the caller can also use the prefix, and not have to specialize target/link object names per build configuration.
-	GOOS=ios GOARCH=arm64 CC=$(PWD)/swift/script/clangwrap-ios.sh go build -v -ldflags -w -tags ios -o $@ -buildmode=c-archive
+	GOOS=ios GOARCH=arm64 CC=$(CURDIR)/swift/script/clangwrap-ios.sh go build -v -ldflags -w -tags ios -o $@ -buildmode=c-archive
 
-libtailscale_ios_sim_arm64.a:
-	GOOS=ios GOARCH=arm64 CC=$(PWD)/swift/script/clangwrap-ios-sim-arm.sh go build -v -ldflags -w -tags ios -o $@ -buildmode=c-archive
+libtailscale_ios_sim_arm64.a: $(bridge_inputs) swift/script/clangwrap-ios-sim-arm.sh
+	GOOS=ios GOARCH=arm64 CC=$(CURDIR)/swift/script/clangwrap-ios-sim-arm.sh go build -v -ldflags -w -tags ios -o $@ -buildmode=c-archive
 
-libtailscale_ios_sim_x86_64.a:
-	GOOS=ios GOARCH=amd64 CC=$(PWD)/swift/script/clangwrap-ios-sim-x86.sh go build -v -ldflags -w -tags ios -o $@ -buildmode=c-archive
+libtailscale_ios_sim_x86_64.a: $(bridge_inputs) swift/script/clangwrap-ios-sim-x86.sh
+	GOOS=ios GOARCH=amd64 CC=$(CURDIR)/swift/script/clangwrap-ios-sim-x86.sh go build -v -ldflags -w -tags ios -o $@ -buildmode=c-archive
 
 .PHONY: c-archive-ios
 c-archive-ios: libtailscale_ios.a  ## Builds libtailscale_ios.a for iOS (iOS SDK required)
