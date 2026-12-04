@@ -38,7 +38,23 @@ public struct Ipn: Sendable {
         public var LivePeers: [Key.NodePublic: IpnState.PeerStatusLite]
     }
 
+    /// Full-node changes on a peer-change subscription. Optional fields may be
+    /// omitted by the engine, including Hostinfo before discovery completes.
+    public struct NodeChange: Codable, Sendable {
+        public var ID: Tailcfg.NodeID
+        public var Key: Key.NodePublic
+        public var Name: String
+        public var ComputedName: String?
+        public var Addresses: [IP.Prefix]?
+        public var Hostinfo: Tailcfg.Hostinfo?
+        public var Online: Bool?
+    }
+
     public struct Notify: Codable, Sendable {
+        public var InitialStatus: IpnState.Status?
+        public var PeersChanged: [NodeChange]?
+        public var PeersRemoved: [Tailcfg.NodeID]?
+        public var SelfChange: NodeChange?
         public var Version: String?
         public var SessionID: String?
         public var ErrMessage: String?
@@ -59,9 +75,12 @@ public struct Ipn: Sendable {
             self.rawValue = rawValue
         }
 
+        public static let peerChanges      = NotifyWatchOpt(rawValue: 1 << 12)
+        public static let initialStatus    = NotifyWatchOpt(rawValue: 1 << 14)
         public static let engineUpdates    = NotifyWatchOpt(rawValue: 1 << 0)
         public static let initialState     = NotifyWatchOpt(rawValue: 1 << 1)
         public static let prefs            = NotifyWatchOpt(rawValue: 1 << 2)
+        @available(*, deprecated, message: "Use initialStatus and peerChanges with Tailscale 1.106.")
         public static let netmap           = NotifyWatchOpt(rawValue: 1 << 3)
         public static let noPrivateKeys    = NotifyWatchOpt(rawValue: 1 << 4)
         public static let rateLimitNetmaps = NotifyWatchOpt(rawValue: 1 << 8)
@@ -228,6 +247,11 @@ public struct IpnLocal: Sendable {
 
 public struct IpnState: Sendable {
     public struct PeerStatus: Codable, Equatable, Sendable {
+        public var NodeID: Tailcfg.NodeID?
+        public var PublicKey: Key.NodePublic?
+        public var OS: String?
+        public var InNetworkMap: Bool?
+        public var `Protocol`: String?
         public var ID: Tailcfg.StableNodeID
         public var HostName: String
         public var DNSName: String

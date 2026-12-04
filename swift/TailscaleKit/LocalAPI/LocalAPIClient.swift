@@ -56,9 +56,7 @@ public actor LocalAPIClient {
 
     /// watchIPNBus subscribes to the IPN notification bus.   This is the primary mechanism that should be implemented for observing
     /// changes to the state of the tailnet.  This uses the Go in-process LocalClient and feeds events to the consumer, via the processor.
-    /// For large tailnets, or tailnets with large numbers of ephemeral devices, it is recommended that you always pass the rateLimitNetmaps
-    /// option.  Netap updates may be large and frequent and the resources required to parse the incoming JSON are non-trivial..  The
-    /// rateLimitNetmaps option will limit netmap updates to roughly one ever 3 seconds.
+    /// Subscribe with initialStatus and peerChanges to seed and update a PeerDirectory.
     ///
     /// You may spawn multiple bus watchers, but a single application-wide watcher with the full set of opts will often suffice.
     ///

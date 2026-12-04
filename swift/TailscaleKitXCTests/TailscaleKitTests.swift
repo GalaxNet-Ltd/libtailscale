@@ -27,6 +27,9 @@ final class TailscaleKitTests: XCTestCase {
 
     override func tearDown() async throws {
         stop_control()
+        if FileManager.default.fileExists(atPath: testDirectory.path) {
+            try FileManager.default.removeItem(at: testDirectory)
+        }
     }
 
     func testV4() async throws {
@@ -38,107 +41,78 @@ final class TailscaleKitTests: XCTestCase {
     }
 
     func runConnectionTests(for netType: IPAddrType) async throws {
-        let logger = BlackholeLogger()
-
-        let want = "Hello Tailscale".data(using: .utf8)!
-
-        do {
-            let ts1 = try TailscaleNode(config: mockConfig(), logger: logger)
-            try await ts1.up()
-
-            let ts2 = try TailscaleNode(config: mockConfig(), logger: logger)
-            try await ts2.up()
-
-            let ts1_addr = try await ts1.addrs()
-            let ts2_addr = try await ts2.addrs()
-
-            print("ts1 addresses are \(ts1_addr)")
-            print("ts2_adddreses are \(ts2_addr)")
-
-            let msgReceived = expectation(description: "ex")
-            let lisetnerUp = expectation(description: "lisetnerUp")
-
-            var listenerAddr: String?
-
-            switch netType {
-            case .v4:
-                listenerAddr = ts1_addr.ip4
-            case .v6:
-                // barnstar: Validity of listener IPs is loadbearing.  accept fails
-                // in the C code if you listen on an invalid addr.
-                listenerAddr = if let a = ts1_addr.ip6 { "[\(a)]"} else { nil }
-            case .none:
-                XCTFail("Invalid IP Type")
-            }
-
-            guard let ts1Handle = await ts1.tailscale,
-                  let ts2Handle = await ts2.tailscale,
-                  let listenerAddr else {
-                XCTFail("Setup failed")
-                return
-            }
-
-            // Run a listener in a separate task, wait for the inbound
-            // connection and read the data
-            Task {
-                let listener = try await Listener(tailscale: ts1Handle,
-                                                  proto: .tcp,
-                                                  address: ":8081",
-                                                  logger: logger)
-                lisetnerUp.fulfill()
-                let inbound = try await listener.accept()
-                await listener.close()
-
-                // We can trust the backend here but this is slightly flaky since remoteAddress can be
-                // nil for legitimate reasons.
-                // let inboundIP = await inbound.remoteAddress
-                // XCTAssertEqual(inboundIP, writerAddr)
-
-                let got = try await inbound.receiveMessage(timeout: 2)
-                print("got \(got)")
-                XCTAssert(got == want)
-
-                msgReceived.fulfill()
-            }
-
-            //Make sure somebody is listening
-            await fulfillment(of: [lisetnerUp], timeout: 5.0)
-
-            let outgoing = try await OutgoingConnection(tailscale: ts2Handle,
-                                            to: "\(listenerAddr):8081",
-                                            proto: .tcp,
-                                            logger: logger)
-            try await outgoing.connect()
-
-            print("sending \(want)")
-            try await outgoing.send(want)
-
-            await fulfillment(of: [msgReceived], timeout: 5.0)
-
-            print("closing  conn")
-            await outgoing.close()
-
-            try await ts1.down()
-            try await ts2.down()
-        } catch {
-            XCTFail("Init Failed: \(error)")
+        let receiver = try TailscaleNode(config: mockConfig(), logger: BlackholeLogger())
+        let sender = try TailscaleNode(config: mockConfig(), logger: BlackholeLogger())
+        addTeardownBlock {
+            try await sender.close()
+            try await receiver.close()
         }
+        try await receiver.up()
+        try await sender.up()
+        let addresses = try await receiver.addrs()
+        let host: String
+        switch netType {
+        case .v4: host = try XCTUnwrap(addresses.ip4)
+        case .v6: host = "[" + (try XCTUnwrap(addresses.ip6)) + "]"
+        case .none: return XCTFail("Expected an IP family")
+        }
+        let receiverHandle = await receiver.tailscale
+        let senderHandle = await sender.tailscale
+        var listener: Int32 = -1
+        guard tailscale_listen(try XCTUnwrap(receiverHandle), "tcp", ":8081", &listener) == 0 else {
+            return XCTFail("Failed to listen on the receiver")
+        }
+        defer { Darwin.close(listener) }
+        var outbound: Int32 = -1
+        guard tailscale_dial_with_timeout(try XCTUnwrap(senderHandle), "tcp", host + ":8081", 10, &outbound) == 0 else {
+            return XCTFail("Failed to dial receiver over " + host)
+        }
+        defer { Darwin.close(outbound) }
+        try requireReadable(listener)
+        var inbound: Int32 = -1
+        guard tailscale_accept(listener, &inbound) == 0 else { return XCTFail("Accept failed") }
+        defer { Darwin.close(inbound) }
+        try transfer(byte: 35, from: outbound, to: inbound)
+        try transfer(byte: 91, from: inbound, to: outbound)
+
+        let watcher = MessageReader(startupTimeout: 3)
+        try await watcher.start(node: try XCTUnwrap(senderHandle), mask: [.initialStatus, .peerChanges])
+        defer { watcher.stop() }
+        var events = watcher.messages.makeAsyncIterator()
+        let first = try await events.next()
+        let notify = try JSONDecoder().decode(Ipn.Notify.self, from: XCTUnwrap(first).data)
+        var directory = PeerDirectory()
+        XCTAssertTrue(directory.apply(notify))
+        XCTAssertEqual(directory.localPeer?.name, "testhost-2")
+        let ip = try XCTUnwrap(addresses.ip4)
+        let peer = try XCTUnwrap(directory.peers.first { $0.addresses.contains(ip) })
+        XCTAssertFalse(peer.publicKey.isEmpty)
+        XCTAssertEqual(notify.InitialStatus?.Peer?[peer.publicKey]?.`Protocol`, "wg-v1-ts-pqh-v1")
     }
 
-    /// The hostCount here is load bearing.  Each mock host must have a unique
-    /// path and hostname.
-    var hostCount = 0
+    private func requireReadable(_ fd: Int32) throws {
+        var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard poll(&descriptor, 1, 5000) == 1 else { throw POSIXError(.ETIMEDOUT) }
+    }
+
+    private func transfer(byte: UInt8, from writer: Int32, to reader: Int32) throws {
+        var sent = byte
+        XCTAssertEqual(Darwin.write(writer, &sent, 1), 1)
+        try requireReadable(reader)
+        var received: UInt8 = 0
+        XCTAssertEqual(Darwin.read(reader, &received, 1), 1)
+        XCTAssertEqual(received, byte)
+    }
+
+    private let testDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var hostCount = 0
+
     func mockConfig() -> Configuration {
-        let temp = getDocumentDirectoryPath().absoluteString + "tailscale\(hostCount)"
         hostCount += 1
-        return Configuration(
-            hostName: "testHost-\(hostCount)",
-            path: temp,
-            authKey: nil,
-            controlURL: controlURL,
-            ephemeral: false)
+        let name = "testhost-" + String(hostCount)
+        return Configuration(hostName: name, path: testDirectory.appendingPathComponent(name).path,
+                             authKey: nil, controlURL: controlURL, ephemeral: true, disableLogTail: true)
     }
-
 
     /// Tests that we can fetch a URL via our proxy (though this isn't a URL
     /// on the tailnet...)
@@ -148,6 +122,7 @@ final class TailscaleKitTests: XCTestCase {
 
         do {
             let ts1 = try TailscaleNode(config: config, logger: logger)
+            addTeardownBlock { try await ts1.close() }
             try await ts1.up()
 
             let (sessionConfig, _) = try await URLSessionConfiguration.tailscaleSession(ts1)
@@ -169,6 +144,7 @@ final class TailscaleKitTests: XCTestCase {
 
         do {
             let ts1 = try TailscaleNode(config: config, logger: logger)
+            addTeardownBlock { try await ts1.close() }
             try await ts1.up()
 
             // The local node should be running and online
@@ -182,11 +158,4 @@ final class TailscaleKitTests: XCTestCase {
             XCTFail(error.localizedDescription)
         }
     }
-}
-
-
-func getDocumentDirectoryPath() -> URL {
-    let arrayPaths = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-    let docDirectoryPath = arrayPaths[0]
-    return docDirectoryPath
 }

@@ -42,9 +42,9 @@ func StopControl() {
 	netns.SetEnabled(true)
 	if control != nil {
 		control.HTTPTestServer.Close()
+		cleanup()
+		control = nil
 	}
-	cleanup()
-	control = nil
 }
 
 var control *testcontrol.Server
@@ -74,7 +74,7 @@ func RunControl(buf *C.char, buflen C.size_t) C.int {
 	derpLogf := logger.Discard
 	derpMap := integration.RunDERPAndSTUN(&t, derpLogf, "127.0.0.1")
 
-	control := &testcontrol.Server{
+	control = &testcontrol.Server{
 		DERPMap: derpMap,
 	}
 	control.HTTPTestServer = httptest.NewUnstartedServer(control)
