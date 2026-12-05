@@ -72,6 +72,9 @@ final class TailscaleKitTests: XCTestCase {
         var inbound: Int32 = -1
         guard tailscale_accept(listener, &inbound) == 0 else { return XCTFail("Accept failed") }
         defer { Darwin.close(inbound) }
+        try transfer(byte: 17, from: outbound, to: inbound)
+        // The existing TCP stream must carry data in both directions after the UDP sockets change.
+        try await sender.forceRebind()
         try transfer(byte: 35, from: outbound, to: inbound)
         try transfer(byte: 91, from: inbound, to: outbound)
 
