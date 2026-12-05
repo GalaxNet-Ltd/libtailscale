@@ -2,7 +2,7 @@ module github.com/tailscale/libtailscale
 
 go 1.27.4
 
-replace tailscale.com => github.com/GalaxNet-Ltd/tailscale v0.0.0-20261204155233-5029baaded07
+replace tailscale.com => github.com/GalaxNet-Ltd/tailscale v0.0.0-20261205023509-491aae3b4b9e
 
 require (
 	golang.org/x/sys v0.50.0
