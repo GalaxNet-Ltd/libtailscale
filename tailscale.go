@@ -26,7 +26,6 @@ import (
 	"tailscale.com/hostinfo"
 	"tailscale.com/ipn"
 	"tailscale.com/tsnet"
-	"tailscale.com/types/logger"
 	// NOVA_MOD: export the defif api in netmon
 	"tailscale.com/net/netmon"
 )
@@ -44,7 +43,7 @@ type server struct {
 	s         *tsnet.Server
 	lastErr   string
 	started   atomic.Bool
-	logFile   *os.File
+	logFile   atomic.Pointer[os.File]
 	engineOps sync.WaitGroup
 }
 
@@ -54,7 +53,7 @@ func getServer(sd C.int) *server {
 	return servers.m[sd]
 }
 
-// acquireEngine keeps a short startup or socket operation ahead of engine teardown.
+// acquireEngine keeps short startup, socket, and log descriptor operations ahead of teardown.
 // Network I/O runs outside the handle map lock, and long-lived dials remain cancellable by close.
 func acquireEngine(sd C.int) *server {
 	servers.mu.Lock()
@@ -116,6 +115,8 @@ func TsnetNewServer() C.int {
 	sd := servers.next
 	servers.next++
 	s := &server{s: &tsnet.Server{}}
+	// tsnet may log after Close returns. Keep its callback fixed for the node's lifetime.
+	s.s.Logf = s.writeLog
 	servers.m[sd] = s
 	return (C.int)(sd)
 }
@@ -167,7 +168,7 @@ func TsnetClose(sd C.int) C.int {
 	if s == nil {
 		return C.EBADF
 	}
-	defer s.closeLogFile()
+	defer s.replaceLogFile(nil)
 	cancelNodeLocalAPIOperations(s)
 	// Removal from the handle map prevents new starts and rebinds while the old ones finish.
 	s.engineOps.Wait()
@@ -575,10 +576,11 @@ func TsnetSetEphemeral(sd C.int, e int) C.int {
 
 //export TsnetSetLogFD
 func TsnetSetLogFD(sd, fd C.int) C.int {
-	s := getServer(sd)
+	s := acquireEngine(sd)
 	if s == nil {
 		return C.EBADF
 	}
+	defer s.engineOps.Done()
 	if err := s.setLogFD(int(fd)); err != nil {
 		return s.recErr(err)
 	}
@@ -587,7 +589,7 @@ func TsnetSetLogFD(sd, fd C.int) C.int {
 
 func (s *server) setLogFD(fd int) error {
 	if fd == -1 {
-		s.closeLogFile()
+		s.replaceLogFile(nil)
 		return nil
 	}
 
@@ -606,26 +608,20 @@ func (s *server) setLogFD(fd int) error {
 		return fmt.Errorf("libtailscale: invalid duplicated log fd")
 	}
 
-	previous := s.logFile
-	s.logFile = f
-	s.s.Logf = func(format string, args ...any) {
-		fmt.Fprintf(f, format, args...)
-		fmt.Fprintf(f, "\n")
-	}
-	if previous != nil {
-		_ = previous.Close()
-	}
+	s.replaceLogFile(f)
 	return nil
 }
 
-func (s *server) closeLogFile() {
-	s.s.Logf = logger.Discard
-	if s.logFile == nil {
-		return
+func (s *server) writeLog(format string, args ...any) {
+	if f := s.logFile.Load(); f != nil {
+		fmt.Fprintln(f, fmt.Sprintf(format, args...))
 	}
+}
 
-	_ = s.logFile.Close()
-	s.logFile = nil
+func (s *server) replaceLogFile(f *os.File) {
+	if previous := s.logFile.Swap(f); previous != nil {
+		_ = previous.Close()
+	}
 }
 
 //export TsnetLoopback

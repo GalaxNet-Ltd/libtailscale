@@ -187,7 +187,7 @@ func TestLogFDBorrowedAcrossServerReplacement(t *testing.T) {
 			t.Fatalf("cycle %d: set log fd: %v", cycle, err)
 		}
 
-		ownedLogFile := s.logFile
+		ownedLogFile := s.logFile.Load()
 		if ownedLogFile == nil {
 			t.Fatalf("cycle %d: missing owned log file", cycle)
 		}
@@ -202,7 +202,7 @@ func TestLogFDBorrowedAcrossServerReplacement(t *testing.T) {
 		if got := TsnetClose(sd); got != 0 {
 			t.Fatalf("cycle %d: close server returned %d", cycle, got)
 		}
-		if s.logFile != nil {
+		if s.logFile.Load() != nil {
 			t.Fatalf("cycle %d: server retained its owned log file after close", cycle)
 		}
 		if _, err := ownedLogFile.Write([]byte("closed")); !errors.Is(err, os.ErrClosed) {
@@ -237,23 +237,30 @@ func TestSetLogFDReplacesAndDiscardsOwnedDuplicate(t *testing.T) {
 	if err := s.setLogFD(int(writer.Fd())); err != nil {
 		t.Fatalf("set first log fd: %v", err)
 	}
-	first := s.logFile
+	first := s.logFile.Load()
+	callback := s.s.Logf
 
 	if err := s.setLogFD(int(writer.Fd())); err != nil {
 		t.Fatalf("replace log fd: %v", err)
 	}
-	second := s.logFile
+	second := s.logFile.Load()
 	if second == nil || second == first {
 		t.Fatal("replacement did not install a new owned duplicate")
 	}
 	if _, err := first.Write([]byte("closed")); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("replaced duplicate was not closed: %v", err)
 	}
+	// Engine callbacks already in flight must see the replacement descriptor.
+	if err := reader.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	callback("after replacement")
+	requirePipeRoundTrip(t, reader, nil, "after replacement\n")
 
 	if err := s.setLogFD(-1); err != nil {
 		t.Fatalf("discard log fd: %v", err)
 	}
-	if s.logFile != nil {
+	if s.logFile.Load() != nil {
 		t.Fatal("discard retained the owned duplicate")
 	}
 	if _, err := second.Write([]byte("closed")); !errors.Is(err, os.ErrClosed) {
